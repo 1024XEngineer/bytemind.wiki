@@ -1,5 +1,3 @@
-# ByteMind 产品总 PRD
-
 ## 0. 文档信息
 
 - 产品名称：ByteMind
