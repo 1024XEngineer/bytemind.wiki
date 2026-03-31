@@ -40,13 +40,51 @@ graph TD
 
 ---
 
+**Trace（链路）**：一次 chat/run 从头到尾怎么走的，哪一步慢
+
+**Metrics（指标）**：耗时、调用次数、token 消耗、成功率
+
+**Logs（日志）**：结构化日志，带 session_id、run_id、provider、model
+
+~~~mermaid
+graph LR
+    A[ByteMind 运行事件] --> B[OTel 统一采集]
+    B --> C[Trace 链路]
+    B --> D[Metrics 指标]
+    B --> E[Logs 日志]
+    
+    C --> F[输出到监控/控制台]
+    D --> F
+    E --> F
+    
+    style B fill:#e5f6ff
+    style F fill:#f0ffee
+~~~
+
+---
+
 ## 3. 实施变更（Implementation Changes）
 
-### 3.1 协作门禁（强制）
+### 3.1 协作门禁
+
+**代码合并前的强制 “对齐关卡”**
 
 - 新增 `docs/sync/checkpoints.yaml` 和 `docs/sync/sync-log.md`
 - 凡修改 `internal/config`、`internal/provider`、`internal/observability`，必须先完成 checkpoint 记录
 - CI 自动检查，无记录则不允许合入
+
+~~~mermaid
+graph TD
+    A[要改 config/provider/observability]
+    A --> B[先组内对齐]
+    B --> C[写 checkpoint 记录]
+    C --> D[提交代码]
+    D --> E{CI 检查有无记录}
+    E -->|有记录| F[允许合并]
+    E -->|无记录| G[拦截，不让合入]
+~~~
+
+---
 
 ### 3.2 配置系统重构（Claude 风格分层）
 
