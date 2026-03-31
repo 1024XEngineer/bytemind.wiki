@@ -1,1 +1,1 @@
-Welcome to the bytemind wiki!
+ByteMind 是一个运行在本地代码仓库中的工程 Agent，当前以 Terminal / TUI 作为主交互入口，让开发者完成“理解项目、修改代码、执行命令、验证结果、恢复上下文、继续推进任务”的工程闭环。
