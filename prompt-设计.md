@@ -1,429 +1,187 @@
-# ByteMind Prompt System Design
+# ByteMind Prompt 设计说明
 
-## 1. 文档定位
+参考 Opencode 把 Prompt 按模块拆分组装的模式尝试设计 Bytemind 的 Prompt 部分
 
-本文档不是逐条穷举 prompt 文案，而是说明 ByteMind prompt 系统的总设计。
+## 设计结论
 
-它主要回答 4 个问题：
+ByteMind 的 prompt 可以按四层来组织：
 
-1. 参考 OpenCode / Codex，ByteMind 想做成什么运行形态。
-2. prompt 体系应该怎么分层。
-3. prompt 在代码里怎么拼接。
-4. 不同内容应该放到哪一层，而不是继续堆进一份大 prompt。
+1. `core`
+2. `mode`
+3. `provider overlay`
+4. `runtime context`
 
-## 2. 设计参考
+前面三层相对稳定，属于骨架。第四层每一轮都重新生成，属于当前状态。
 
-### 2.1 OpenCode 的参考点
+这样分的重点不是概念有多完整，而是变化频率不同：稳定的东西放前面，动态的东西放后面。
 
-ByteMind 在 prompt 架构上主要参考 OpenCode 的这几个特点：
+---
 
-- prompt 不是一整份巨大的 system prompt，而是由多个 block 组成
-- mode 是真实概念，至少区分规划态和执行态
-- provider / model family 可以有轻量差异，而不是强行共用完全一样的 prompt
-- session、plan、repo instruction 这类上下文不应直接写死在 core 里
+## 为什么要这么分
 
-ByteMind 应该吸收的是它的“分块组织方式”，而不是照搬它的每一份 provider prompt。
+现在 prompt 最容易出问题的地方，不是内容不够，而是东西混在一起。
 
-### 2.2 Codex 的参考点
+有些内容是长期不变的，有些只跟当前 mode 有关，有些只是某个模型需要补一句提醒，还有些其实只是这一轮的上下文。如果这些都写进同一份 prompt，最后就会变成：
 
-ByteMind 在运行方式上更接近 Codex 这类 coding agent：
+- 改一点小行为，要动整份 prompt
+- 加一点会话信息，不知道该放哪
+- 上下文越堆越多
+- 最后谁是规则，谁是状态，看不出来
 
-- 共享当前工作区
-- 先看代码和上下文，再决定如何行动
-- 默认目标是推动任务完成，而不是只做高层建议
-- prompt 只定义行为边界，真正的权限和工具约束要由 runtime 保证
-- 回答风格应偏工程执行，而不是写成长篇提案
+所以这套设计的目的很简单：把长期规则和当前状态拆开。
 
-ByteMind 应该吸收的是它的“执行式 agent 形态”，而不是把所有规则都写成超长提示词。
+---
 
-### 2.3 ByteMind 的取舍
+## 四层分别放什么
 
-因此 ByteMind 的目标不是变成：
+### 1. core
 
-- OpenCode 式的多份大 prompt fork
-- 也不是只有一份通用 system prompt 的极简聊天代理
+这一层放 ByteMind 最稳定的行为规则。
 
-而是：
+比如它是一个什么样的 agent，回答时大体遵守什么原则，用工具时有什么基本纪律，有哪些长期不变的边界。
 
-- 用 OpenCode 式的 block 架构组织 prompt
-- 用 Codex 式的执行型 runtime 落地行为约束
+这一层不要放当前任务内容，也不要放当前会话摘要，更不要放 plan、repo 规则或者 provider 的临时差异。
 
-一句话概括：
+可以把它理解成 ByteMind 的底座。只要产品方向没变，这一层就不应该频繁改。
 
-`block-based prompt architecture + execution-first coding runtime`
+### 2. mode
 
-## 3. 总体运行图
+这一层只做一件事：说明当前是 build 还是 plan。
 
-ByteMind 当前和目标态的 prompt 运行链路应当是：
+如果是 build，就告诉模型现在默认目标是继续推进任务，可以去读代码、查上下文、调用工具、做修改。  
+如果是 plan，就告诉模型现在只做分析、检查和规划，不做实际变更。
 
-```text
-User Input
-  -> Session / TUI / CLI state
-  -> Runner builds PromptInput
-  -> Prompt assembler composes system prompt
-  -> LLM receives:
-       - system prompt
-       - message history
-       - tool definitions
-  -> model decides answer or tool calls
-  -> tool loop executes
-  -> session store persists messages / plan
-  -> next turn repeats
-```
+这一层只负责当前应该怎么工作，不负责写任务细节。也就是说，mode 讲的是行为方式，不是当前任务内容。
 
-这里最重要的边界是：
+这里最重要的一点是：mode 不是 UI 标签，也不是两份文案风格不同的 prompt。它应该代表真实的系统状态。prompt 里要体现它，runtime 也要真正按它限制能力。否则 plan 只是嘴上说只读，实际还是能改东西，那这个 mode 就不成立。
 
-- `system prompt`
-  - 定义行为、模式、上下文框架
-- `messages history`
-  - 提供完整对话记录
-- `tools`
-  - 定义模型当前真正能做什么
-- `runtime`
-  - 决定模型不能做什么
+### 3. provider overlay
 
-## 4. 分层设计
+这一层只放不同模型之间少量、必要的差异。
 
-ByteMind 的 prompt 体系建议固定分成 5 层。
+有些模型更适合更直接的指令，有些模型在工具调用上需要更明确一点的提醒，这些都可以在这一层补。但它只能是轻量覆盖，不能长成第二份 core。
 
-### 4.1 第一层：Core Behavior
+所以这一层不是每家模型一整套 prompt 模板，而是在共用骨架上补一点点差异。`core` 和 `mode` 还是共用的，这一层只是小修正，不是另起炉灶。
 
-文件：
+### 4. runtime context
 
-- `core.md`
+这一层是最关键的，因为它是每一轮都会更新的部分。
 
-职责：
+它放的是模型这一次真正要用到的动态上下文，大致可以分成三类：
 
-- 定义 ByteMind 是什么 agent
-- 定义稳定行为原则
-- 定义工具纪律、回答纪律、安全底线
+第一类是运行时事实。比如当前 workspace、当前目录、当前 policy。这些信息不是行为规则，而是告诉模型它现在身处什么环境。
 
-特点：
+第二类是会话续接信息。比如这一轮之前发生了什么，上一轮刚刚做了什么，历史内容压缩后的短摘要是什么。它的作用是让模型接得上当前会话，不要每轮都像重新开始。
 
-- 永远只保留一份
-- 不随 provider、session、plan 变化
-- 不应该混入局部运行时状态
+第三类是当前任务状态。比如 plan 现在到哪一步了，前一步做完了什么，接下来要继续什么。这部分是为了让模型知道任务推进到了哪里。
 
-### 4.2 第二层：Mode Contract
+这三类信息都可以放在同一层处理，因为它们有一个共同点：都是当前轮才需要、而且会不断变化的内容。
 
-文件：
+---
 
-- `mode-build.md`
-- `mode-plan.md`
+## 为什么第四层要单独收口
 
-职责：
+如果不把动态内容单独收在一层，最容易出现两个问题。
 
-- 定义当前模式下模型应该如何行为
+一个是 session、plan、环境信息会到处乱放。今天把 session 摘要塞进 core，明天把 plan 塞进 mode，后面再加 repo 规则的时候就更乱。
 
-当前模式：
+另一个是后面做上下文压缩会很麻烦。因为压缩出来的内容本质上也是当前轮上下文，不应该污染长期规则层。把动态内容统一收进第四层，后面不管是加摘要、做压缩，还是补任务状态，都有固定位置。
 
-- `build`
-  - 执行任务
-- `plan`
-  - 只读检查、输出计划
+所以第四层其实是一个动态上下文层，专门承接每轮更新的信息。前面三层稳定，后面一层动态，这个结构会清楚很多。
 
-关键原则：
+---
 
-- `mode` 是行为合同
-- 不是 UI 标签
-- 不是仅文案不同
+## 这四层怎么拼起来
 
-### 4.3 第三层：Runtime Facts
+组装逻辑不用搞复杂，可以理解成两步。
 
-文件：
+第一步，先确定骨架。也就是先选好 `core`、当前 `mode`、当前 `provider overlay`。这三块决定了这一轮 prompt 的基本形状。
 
-- `block-environment.md`
+第二步，再补当前上下文。也就是把 workspace、policy、session 摘要、上一步压缩结果、当前 plan 这些内容生成出来，放到 `runtime context` 里。
 
-职责：
+最后按固定顺序拼起来，就是完整的 system prompt。
 
-- 注入稳定且可验证的运行时事实
+这个过程不是根据 prompt 内容临时匹配词条，而是 runtime 先把当前状态整理好，再交给 prompt 装配器去渲染。也就是说，先有结构化状态，再有 prompt，而不是一边读自然语言一边猜该拼什么。
 
-例如：
+---
 
-- workspace
-- cwd
-- platform
-- date
-- provider_type
-- model
-- approval_policy
-- mode
-- max_iterations
+## 这套设计里最重要的边界
 
-这一层的作用是让模型知道自己当前处在什么环境中。
+这套设计真正要守住的，不是文件名，而是下面两个边界。
 
-### 4.4 第四层：Optional Context
+第一个边界是：长期规则不要和当前状态混在一起。
 
-文件：
+`core`、`mode`、`provider overlay` 这些东西决定的是 ByteMind 平时怎么工作。`runtime context` 决定的是这一轮具体是什么情况。这两类东西一旦混起来，prompt 很快就会重新膨胀。
 
-- `block-session.md`
-- `provider-openai.md`
-- `provider-anthropic.md`
-- `provider-gemini.md`
+第二个边界是：prompt 负责告诉模型怎么做，runtime 负责决定它实际上能做什么。
 
-职责：
+比如 plan 模式下 prompt 可以写只做分析，不做改动，但如果 runtime 还在暴露写工具、还允许执行修改命令，那这个限制就只是软约束，不是真的系统边界。
 
-- 注入“有时需要，有时不需要”的附加上下文
+所以这套 prompt 设计只是结构基础。最终能不能成立，还得看 runtime 能不能把 mode、tool、shell 权限真正接上。
 
-包括两类：
+---
 
-1. provider / model family 差异
-2. session 连续性上下文
+## 代码里怎么理解这件事
 
-这一层必须保持轻量，不能反过来变成第二份 core。
+如果用实现的角度看，这套设计其实很简单。
 
-### 4.5 第五层：Execution State
+先有一份固定的 `core`。  
+根据当前 mode 选 build 或 plan。  
+根据当前模型选要不要加 provider 的小补丁。  
+然后每一轮从 runtime 拿最新状态，生成这一轮的 context。
 
-文件：
+这里的状态不是随便拼出来的一段大文本，而是明确的输入，比如：
 
-- `block-plan.md`
-- `block-repo-rules.md`
-- `block-skills-summary.md`
-- `block-output-contract.md`
+- 当前 workspace 是什么
+- 当前 policy 是什么
+- 会话摘要是什么
+- 上一步压缩结果是什么
+- 当前 plan 是什么
 
-职责：
+装配器做的事也很简单：拿这些输入，按固定顺序把四层拼出来。没有数据就不注入对应内容，不需要的内容就省掉。
 
-- 注入当前任务、项目、输出要求相关的状态
+这样好处很直接：
 
-这层不是行为定义，而是“当前任务事实”。
+- 改长期行为，只动前面几层
+- 改每轮上下文，只动第四层
+- 做压缩，也只影响第四层
+- 测试时也容易看出是哪一层出了问题
 
-## 5. 内容区分原则
+---
 
-prompt 设计最容易失控的地方，不是 block 数量，而是内容混层。
+## 这套设计更适合 ByteMind 的地方
 
-ByteMind 应明确按下表区分内容：
+原来那种分很多层的写法，最大的问题不是理论不对，而是太容易把边界说复杂。比如运行时事实、可选上下文、执行状态，概念上都说得通，但实际落地时很容易互相重叠。
 
-| 内容类型 | 应放位置 | 作用 | 不该放什么 |
-| --- | --- | --- | --- |
-| 稳定行为规则 | `core.md` | 定义长期不变的 agent 行为 | session、plan、provider 临时信息 |
-| 模式行为差异 | `mode-*.md` | 定义 build / plan 如何不同 | 具体任务步骤、repo 细节 |
-| 客观运行时事实 | `block-environment.md` | 让模型知道当前环境 | 策略、建议、总结 |
-| 模型家族偏好 | `provider-*.md` | 补充特定模型家族的轻量行为偏好 | 复制整份 core |
-| 会话续接信息 | `block-session.md` | 让模型快速续上当前会话 | 完整消息历史、长期 memory |
-| 当前执行状态 | `block-plan.md` 等 | 注入当前任务状态和约束 | 核心 agent 行为 |
+现在改成四层之后，逻辑更贴近真实系统：
 
-可以把这套区分再压缩成 3 句话：
+前面三层是稳定骨架。  
+最后一层是每轮刷新的动态上下文。
 
-- 行为放 `core / mode`
-- 事实放 `environment / session / plan`
-- 差异放 `provider overlay`
+这比硬分很多概念层更适合 coding agent，也更适合后面接真实 runtime。
 
-## 6. Prompt 拼接原理
+---
 
-ByteMind 的 prompt 拼接不应是字符串大杂烩，而应是固定顺序的 block assembly。
+## 落地时要注意什么
 
-当前实现入口：
+这套设计虽然已经够简洁了，但有两个地方还是要注意。
 
-- `internal/agent/prompt.go`
+一个是第四层不能变成垃圾桶。不是所有信息都往里面塞，只有当前轮真的会影响决策的内容才放进去。否则最后会变成第二份大 prompt。
 
-### 6.1 输入模型
+另一个是 session 摘要和 plan 虽然都在第四层，但不要混成一个大段摘要。session 摘要是为了续接上下文，plan 是为了推进任务，这两个作用不同，最好在生成时就分开处理。
 
-Runner 先构造 `PromptInput`，其中只放运行时已经知道的事实，例如：
+---
 
-- `Workspace`
-- `ApprovalPolicy`
-- `ProviderType`
-- `Model`
-- `Mode`
-- `SessionContext`
-- `Plan`
+## 最终版本
 
-### 6.2 装配流程
+所以，ByteMind 的 prompt 设计可以定成下面这个思路：
 
-系统 prompt 的装配流程是：
+它不是一份越来越长的 system prompt，而是一套四层结构。
 
-```text
-PromptInput
-  -> choose mode block
-  -> render environment block
-  -> render optional provider block
-  -> render optional session block
-  -> render optional plan block
-  -> render optional repo/skills/output block
-  -> drop empty blocks
-  -> join with blank lines
-  -> final system prompt
-```
+最前面是稳定的行为骨架：`core`、`mode`、`provider overlay`。  
+最后面是每轮更新的 `runtime context`，里面放当前环境、会话续接信息和任务状态。
 
-### 6.3 当前代码中的实现原则
+前面几层回答的是：ByteMind 平时应该怎么工作。  
+最后一层回答的是：这一轮它现在处在什么情况，接下来该怎么接着做。
 
-当前装配代码已经体现了 3 个正确原则：
-
-1. block 独立存放
-   - 每个 block 是单独 markdown 文件
-2. optional block 可省略
-   - 没有数据时不注入
-3. 装配顺序固定
-   - 避免 prompt 因顺序漂移而变得不稳定
-
-### 6.4 为什么这样拼接
-
-这样做的价值是：
-
-- 不同能力可以局部演进
-- 不需要每次改 prompt 都去碰一整份长 system prompt
-- 更容易测 block 是否正确出现或省略
-- 更容易控制 prompt 体积
-
-## 7. Session、Plan、Provider 三者如何区分
-
-这是当前设计里最需要明确的地方。
-
-### 7.1 Session Context
-
-`session context` 的职责只有一个：
-
-- 帮助模型续接当前会话
-
-它不是：
-
-- session 持久化字段
-- plan
-- memory 系统
-
-当前实现里：
-
-- session 的持久化数据仍然是 `messages + plan`
-- `SessionContext` 是运行时从历史消息派生出来，再注入 prompt 的内容
-
-### 7.2 Plan
-
-`plan` 的职责是：
-
-- 告诉模型当前任务的步骤和进度状态
-
-它不是：
-
-- 会话摘要
-- provider 差异
-
-所以：
-
-- `mode-plan.md`
-  - 定义规划行为
-- `block-plan.md`
-  - 注入当前计划状态
-
-这两个概念不能混。
-
-### 7.3 Provider Overlay
-
-`provider overlay` 的职责是：
-
-- 补充特定模型家族的轻量行为偏好
-
-它不是：
-
-- provider SDK 适配层
-- 核心行为规则
-
-长期建议：
-
-- `provider.type`
-  - 只负责 transport / SDK 适配
-- `prompt_profile`
-  - 负责选择 provider prompt family
-
-否则以后接入第三方网关时会混乱。
-
-## 8. 当前实现情况
-
-### 8.1 已经有的能力
-
-当前代码已经具备：
-
-- prompt block 装配
-- `core / build / plan / environment`
-- optional block 过滤
-- `session context` block
-- `plan` block
-- provider overlay
-- prompt 装配测试
-
-### 8.2 当前还没闭环的点
-
-当前最关键的缺口不是 prompt 文案，而是 runtime 没完全接上：
-
-- TUI 的 `plan/build` 切换还是 UI 状态
-- runner 目前仍固定注入 `build`
-- tool registry 还没按 mode 做裁剪
-- `run_shell` 还没按 mode 做只读 / 变更隔离
-
-这意味着：
-
-- prompt 架构已经成型
-- 但 `plan mode` 还不是完整系统行为
-
-## 9. Prompt 与 Runtime 的职责边界
-
-ByteMind 后续设计必须坚持这个边界：
-
-### 9.1 Prompt 负责什么
-
-- 定义行为边界
-- 注入上下文
-- 明确模式
-- 给出回答结构
-
-### 9.2 Runtime 负责什么
-
-- mode 真切换
-- tool visibility
-- 写权限控制
-- shell 命令限制
-- provider 请求格式
-- session 持久化
-
-### 9.3 关键结论
-
-`plan mode` 不能只靠 prompt 完成。
-
-如果 runtime 仍然暴露写工具、允许变更 shell，那么 prompt 里写“不要写文件”只是一种软约束，不是系统约束。
-
-## 10. ByteMind 的目标态
-
-ByteMind 最终应当具备这样的 prompt 运行形态：
-
-### 10.1 Prompt 架构
-
-- 一份 shared `core`
-- 两个明确 mode contract
-- 一层稳定 runtime facts
-- 一层可选 provider overlay
-- 一层可选 session context
-- 一层 execution-state blocks
-
-### 10.2 Runtime 行为
-
-- build 模式默认执行
-- plan 模式真正只读
-- tools 按 mode 暴露
-- shell 按 mode 限制
-- provider prompt 与 transport 适配解耦
-
-### 10.3 简洁性要求
-
-- 常驻 block 尽量少
-- optional block 只在有真实数据时注入
-- provider 差异优先做薄 overlay
-- session context 只做摘要，不复制 history
-
-## 11. 推荐落地顺序
-
-为了避免继续散着做，建议后续只按这个顺序推进：
-
-1. 完成 `plan/build` 的真实 runtime mode 传递
-2. 按 mode 裁剪 tool registry
-3. 按 mode 限制 `run_shell`
-4. 再补 repo rules / skills / output contract 注入
-5. 最后再决定 session context 是否默认开启，以及是否引入 compaction
-
-## 12. 结论
-
-ByteMind 的 prompt 总设计可以浓缩成 3 句话：
-
-1. 结构上，采用 OpenCode 风格的 block-based prompt architecture。
-2. 行为上，采用 Codex 风格的 execution-first coding agent runtime。
-3. 落地上，prompt 负责定义行为和上下文，runtime 负责把这些约束变成真实系统边界。
-
-这就是当前 prompt 系统后续继续演进时应保持不变的总方向。
+这样分之后，结构会更稳，代码里也更好实现。后面不管是继续补 mode、做上下文压缩，还是把 runtime 真正接上，都有清楚的位置可放，不会再重新堆回一份大 prompt。
