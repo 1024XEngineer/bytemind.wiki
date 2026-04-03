@@ -47,13 +47,13 @@ C:\Users\<用户名>\.bytemind\
 
 ## 4. 会话 JSON 设计（业务会话模型）
 
-## 4.1 存储格式
+### 4.1 存储格式
 
 - 文件：`<session-id>.jsonl`
 - 编码：UTF-8
 - 规则：一行一个 JSON 对象（append-only）
 
-## 4.2 顶层结构
+### 4.2 顶层结构
 
 ```json
 {
@@ -71,7 +71,7 @@ C:\Users\<用户名>\.bytemind\
 3. `type`：业务事件类型（见下表）。
 4. `payload`：事件数据。
 
-## 4.3 事件类型（主集）
+### 4.3 事件类型（主集）
 
 1. `session_meta`：会话元信息（首行必有）
 2. `user_message`：用户消息
@@ -81,7 +81,7 @@ C:\Users\<用户名>\.bytemind\
 6. `session_state`：会话状态变化（mode/plan 等）
 7. `session_end`：会话结束（可选但推荐）
 
-## 4.4 推荐 payload 字段
+### 4.4 推荐 payload 字段
 
 - `session_meta`：`session_id`, `project_id`, `workspace`, `mode`, `provider`, `model`
 - `user_message`：`message_id`, `content`
@@ -91,7 +91,7 @@ C:\Users\<用户名>\.bytemind\
 - `session_state`：`mode`(optional), `plan`(optional)
 - `session_end`：`reason`, `summary`(optional)
 
-## 4.5 最小示例
+### 4.5 最小示例
 
 ```jsonl
 {"v":1,"ts":"2026-04-03T08:10:00.100Z","type":"session_meta","payload":{"session_id":"20260403-161000-abcd1234","project_id":"-Users-wheat-Desktop-myrepo","workspace":"/Users/wheat/Desktop/myrepo","mode":"build","provider":"openai-compatible","model":"gpt-5.4-mini"}}
